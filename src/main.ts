@@ -14,6 +14,7 @@ import { readPlan,readRequest } from './review/plan.js';
 import { comparison,review } from './review/measure.js';
 import { checkParcel,makeParcel,MAX_PARCEL,readParcel } from './transfer/parcel.js';
 import { inventory,loadFile,save } from './transfer/files.js';
+import { decodeTransport,encodeTransport,MAX_STREAM_BYTES } from './transfer/transport.js';
 
 const MAX_JSON=150*1024;
 const help={
@@ -23,6 +24,7 @@ const help={
     'make-index <cassette> <output-directory>', 'read-index <index> [cassette]',
     'extract <cassette> <specimen> <phase> <cycle> <new-serial> <output-directory>',
     'workbench <case> <work-sheet>', 'catalog <case>', 'review <case> <request>', 'compare <prior-case> <new-case> <request>',
+    'send <cassette..> <output-directory>', 'receive <transport> <output-directory>',
     'exchange <case> <request> <archive>', 'verify <parcel> [case]', 'inventory <archive>',
   ],
 };
@@ -142,6 +144,27 @@ export async function execute(command:string,args:string[]):Promise<{value:unkno
       const a=review(before.plan,intake(before.plan,before.buffers),request);
       const b=review(after.plan,intake(after.plan,after.buffers),request);
       return {value:{before:a,after:b,change:comparison(a,b)}};
+    }
+    case 'send': {
+      if (args.length<2 || args.some(v=>!v.trim())) throw new BadRecord('arguments','wrong command arguments');
+      const dir=args.at(-1)!;
+      const sources=args.slice(0,-1);
+      const payloads:Buffer[]=[];
+      for (const source of sources) payloads.push(await loadFile(source,MAX_CASSETTE));
+      const output=encodeTransport(payloads);
+      const result=decodeTransport(output);
+      if (result.faults.length) throw new BadRecord('transport','freshly framed transport failed its own verification');
+      return {value:{...await keepOutput(dir,'txp',output),frames:result.records.length,bytes:output.length}};
+    }
+    case 'receive': {
+      count(args,2);
+      const result=decodeTransport(await loadFile(args[0]!,MAX_STREAM_BYTES));
+      const saved=[];
+      for (const record of result.records) {
+        const {path,already}=await keepOutput(args[1]!,'pck',record.payload);
+        saved.push({sequence:record.sequence,path,already,key:hash(record.payload)});
+      }
+      return {value:{bytes:result.bytes,records:saved,faults:result.faults},blocked:result.faults.length>0};
     }
     case 'exchange': {
       count(args,3);
